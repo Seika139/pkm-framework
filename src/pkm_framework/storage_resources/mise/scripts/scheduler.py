@@ -281,19 +281,25 @@ def validate_loaded_macos_job(
         raise SchedulerError("Loaded LaunchAgent does not match its on-disk plist; refusing to modify it.")
 
     properties = {value.strip().casefold() for value in _launchctl_field(output, "properties").split("|")}
-    if properties != {"inferred program"}:
+    # launchd may add these known LWCR annotations to an otherwise inferred job.
+    allowed_properties = {"inferred program", "needs lwcr update", "managed lwcr", "has lwcr"}
+    if "inferred program" not in properties or not properties <= allowed_properties:
         raise SchedulerError("Loaded LaunchAgent properties do not match its on-disk plist; refusing to modify it.")
 
     if _launchctl_block(output, "arguments") != arguments:
         raise SchedulerError("Loaded LaunchAgent arguments do not match its on-disk plist; refusing to modify it.")
 
-    environment_values: dict[str, str] = {}
-    for line in _launchctl_block(output, "environment"):
-        key, separator, value = line.partition(" => ")
-        if not separator or not key or key in environment_values:
-            raise SchedulerError("Loaded LaunchAgent environment cannot be safely matched to its plist.")
-        environment_values[key] = value
-    # launchd adds these values to the environment it reports for a job.
+    def parse_environment(name: str) -> dict[str, str]:
+        values: dict[str, str] = {}
+        for line in _launchctl_block(output, name):
+            key, separator, value = line.partition(" => ")
+            if not separator or not key or key in values:
+                raise SchedulerError("Loaded LaunchAgent environment cannot be safely matched to its plist.")
+            values[key] = value
+        return values
+
+    environment_values = parse_environment("environment")
+    # launchd and the user's login session report inherited values in a separate block.
     allowed_launchd_values = {"XPC_SERVICE_NAME", "OSLogRateLimit"}
     expected_path = environment.get("PATH")
     if (
@@ -301,6 +307,15 @@ def validate_loaded_macos_job(
         or set(environment_values) - {"PATH"} - allowed_launchd_values
     ):
         raise SchedulerError("Loaded LaunchAgent environment does not match its on-disk plist; refusing to modify it.")
+
+    inherited_block = "\tinherited environment = {"
+    if any(line.startswith("\tinherited environment") for line in output.splitlines()):
+        if output.splitlines().count(inherited_block) != 1:
+            raise SchedulerError("Loaded LaunchAgent inherited environment cannot be safely matched.")
+        inherited_values = parse_environment("inherited environment")
+        allowed_inherited_values = {"GIT_USER_NAME", "GIT_USER_EMAIL", "SSH_AUTH_SOCK"}
+        if set(inherited_values) - allowed_inherited_values:
+            raise SchedulerError("Loaded LaunchAgent inherited environment contains unexpected values.")
 
 
 def install_macos(root: Path, mise: str, environment_path: str) -> None:

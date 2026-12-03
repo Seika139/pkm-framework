@@ -36,6 +36,8 @@ def launchctl_output(
     document: dict[str, object],
     *,
     program: str | None = None,
+    inherited_environment: dict[str, str] | None = None,
+    properties: str = "inferred program",
 ) -> str:
     arguments = document["ProgramArguments"]
     environment = document["EnvironmentVariables"]
@@ -57,7 +59,16 @@ def launchctl_output(
         "\tenvironment = {",
         f"\t\tPATH => {environment['PATH']}",
         "\t}",
-        "\tproperties = inferred program",
+        *(
+            [
+                "\tinherited environment = {",
+                *[f"\t\t{key} => {value}" for key, value in inherited_environment.items()],
+                "\t}",
+            ]
+            if inherited_environment
+            else []
+        ),
+        f"\tproperties = {properties}",
         "}",
     ]
     return "\n".join(lines)
@@ -113,6 +124,55 @@ class SchedulerOwnershipTests(unittest.TestCase):
                 plist_path,
                 document,
             )
+
+    def test_modern_launchctl_metadata_and_inherited_environment_are_accepted(self) -> None:
+        root = Path.cwd() / "storage" / "first"
+        document = macos_document(root)
+        domain = "gui/501"
+        plist_path = Path.cwd() / "Library" / "LaunchAgents" / f"{scheduler.MAC_LABEL}.plist"
+        output = launchctl_output(
+            domain,
+            plist_path,
+            document,
+            inherited_environment={
+                "GIT_USER_NAME": "Storage User",
+                "GIT_USER_EMAIL": "user@example.test",
+                "SSH_AUTH_SOCK": "/private/tmp/ssh-agent.sock",
+            },
+            properties="inferred program | needs LWCR update | managed LWCR | has LWCR",
+        )
+        scheduler.validate_loaded_macos_job(output, domain, plist_path, document)
+
+    def test_loaded_macos_job_rejects_unknown_metadata_and_execution_mismatches(self) -> None:
+        root = Path.cwd() / "storage" / "first"
+        document = macos_document(root)
+        domain = "gui/501"
+        plist_path = Path.cwd() / "Library" / "LaunchAgents" / f"{scheduler.MAC_LABEL}.plist"
+        valid = launchctl_output(
+            domain,
+            plist_path,
+            document,
+            inherited_environment={"GIT_USER_NAME": "Storage User"},
+            properties="inferred program | managed LWCR",
+        )
+        for description, output in (
+            ("unknown property", valid.replace("managed LWCR", "unknown property")),
+            ("unknown inherited environment key", valid.replace("\t\tGIT_USER_NAME => Storage User", "\t\tUNEXPECTED => value")),
+            (
+                "inherited key in regular environment",
+                valid.replace(
+                    f"\t\tPATH => {Path.cwd() / 'bin'}",
+                    f"\t\tPATH => {Path.cwd() / 'bin'}\n\t\tGIT_USER_NAME => Storage User",
+                ),
+            ),
+            ("configured PATH", valid.replace(f"PATH => {Path.cwd() / 'bin'}", "PATH => /usr/bin")),
+            ("program arguments", valid.replace("\t\trun\n", "\t\tother\n")),
+            ("working directory", valid.replace(f"working directory = {root}", "working directory = /tmp")),
+            ("log path", valid.replace(f"stdout path = {document['StandardOutPath']}", "stdout path = /tmp/out.log")),
+            ("interval", valid.replace("run interval = 3600 seconds", "run interval = 60 seconds")),
+        ):
+            with self.subTest(mismatch=description), self.assertRaises(scheduler.SchedulerError):
+                scheduler.validate_loaded_macos_job(output, domain, plist_path, document)
 
     def test_uninstall_does_not_bootout_mismatched_loaded_macos_job(self) -> None:
         root = Path.cwd() / "storage" / "first"

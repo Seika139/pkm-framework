@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- macOS scheduled sync inspection and reinstall now tolerate known launchd metadata and inherited login environment values while continuing to verify the configured command, paths, interval, and PATH exactly.
+
 ## [0.3.2] - 2026-11-09
 
 ### Fixed
